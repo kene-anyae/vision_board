@@ -196,6 +196,14 @@
       transition: none;
     }
 
+    .card-wrap:focus-visible,
+    .btn:focus-visible,
+    .pill:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 4px;
+      border-radius: 14px;
+    }
+
     .card-wrap.hidden-card {
       opacity: 0.12;
       pointer-events: none;
@@ -209,6 +217,7 @@
       width: 100%;
       transform: none !important;
       cursor: pointer;
+      touch-action: auto; /* a swipe that starts on a card scrolls the page */
     }
 
     .tape {
@@ -361,6 +370,15 @@
         top: auto !important;
         width: 100% !important;
         transform: none !important;
+        cursor: pointer;
+        touch-action: auto;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .card-inner,
+      .card-wrap {
+        transition: none;
       }
     }
   </style>
@@ -391,7 +409,7 @@
       <button class="pill" data-filter="social">Social Life &amp; Balance</button>
       <button class="pill" data-filter="achievements">Achievements</button>
     </div>
-    <div class="hint">Drag cards to arrange · Click any card to flip</div>
+    <div class="hint">Drag cards to arrange · Click a card, or press Enter on it, to flip</div>
   </div>
 
   <main class="board-stage" id="boardStage"></main>
@@ -466,14 +484,68 @@
     let isGrid = false;
     let allFlipped = false;
 
+    // On a small screen the cards always stand in one column, so there is nothing to drag.
+    const smallScreen = window.matchMedia("(max-width: 760px)");
+    const canDrag = () => !isGrid && !smallScreen.matches;
+
+    // The positions in CARDS were made for a board of this width. On a narrower one, the cards
+    // move closer together, so none of them is cut off at the right side.
+    const BOARD_WIDTH = 1238;
+    const CARD_WIDTH = 320;
+    const MARGIN = 12;
+
+    function boardScale() {
+      const room = stage.clientWidth - CARD_WIDTH - MARGIN;
+      return Math.min(1, Math.max(0, room) / (BOARD_WIDTH - CARD_WIDTH - MARGIN));
+    }
+
+    // Where the visitor left each card: id -> { x, y }. Kept in this browser only.
+    const STORAGE_KEY = "vision-board-2027-layout";
+    let layout = loadLayout();
+
+    function loadLayout() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+        return saved && typeof saved === "object" ? saved : {};
+      } catch (_) {
+        return {}; // nothing saved, or the browser does not allow it
+      }
+    }
+
+    function saveLayout() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
+      } catch (_) {}
+    }
+
+    function placeCard(wrap) {
+      const card = CARDS.find((c) => c.id === wrap.dataset.id);
+      const saved = layout[card.id];
+      const pos = saved && Number.isFinite(saved.x) && Number.isFinite(saved.y) ? saved : card.pos;
+      wrap.style.left = pos.x * boardScale() + "px";
+      wrap.style.top = pos.y + "px";
+    }
+
+    function setFlipped(wrap, flipped) {
+      const card = CARDS.find((c) => c.id === wrap.dataset.id);
+      wrap.classList.toggle("flipped", flipped);
+      wrap.setAttribute("aria-pressed", String(flipped));
+      // A screen reader reads the side that is visible.
+      wrap.setAttribute("aria-label", flipped
+        ? `${card.theme}. ${card.quote} ${card.detail}`
+        : `${card.theme}. ${card.title}. ${card.sub}`);
+    }
+
     function renderBoard() {
       stage.innerHTML = "";
       CARDS.forEach((c) => {
         const wrap = document.createElement("div");
         wrap.className = "card-wrap";
         wrap.dataset.id = c.id;
-        wrap.style.left = c.pos.x + "px";
-        wrap.style.top = c.pos.y + "px";
+        wrap.tabIndex = 0;
+        wrap.setAttribute("role", "button");
+        setFlipped(wrap, false);
+        placeCard(wrap);
         wrap.style.transform = `rotate(${c.pos.rot}deg)`;
         wrap.style.zIndex = ++topZ;
 
@@ -515,11 +587,12 @@
 
       wrap.addEventListener("pointerdown", (e) => {
         wrap.style.zIndex = ++topZ;
-        if (isGrid) return;
-        dragging = true;
+        // These come first, or a card that was dragged once never flips again in the grid.
         moved = false;
         startX = e.clientX;
         startY = e.clientY;
+        if (!canDrag()) return;
+        dragging = true;
         origLeft = parseFloat(wrap.style.left) || 0;
         origTop = parseFloat(wrap.style.top) || 0;
         wrap.classList.add("dragging");
@@ -527,10 +600,10 @@
       });
 
       wrap.addEventListener("pointermove", (e) => {
-        if (!dragging || isGrid) return;
         const dx = e.clientX - startX;
         const dy = e.clientY - startY;
         if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+        if (!dragging) return;
         const maxX = Math.max(0, stage.clientWidth - wrap.offsetWidth - 12);
         const maxY = Math.max(0, stage.clientHeight - wrap.offsetHeight - 12);
         const nextX = Math.min(Math.max(8, origLeft + dx), maxX);
@@ -546,10 +619,33 @@
           try { wrap.releasePointerCapture(e.pointerId); } catch (_) {}
         }
         if (!moved) {
-          wrap.classList.toggle("flipped");
+          setFlipped(wrap, !wrap.classList.contains("flipped"));
+          return;
         }
+        if (!canDrag()) return; // a swipe, not a drag
+        layout[wrap.dataset.id] = {
+          x: parseFloat(wrap.style.left) / (boardScale() || 1),
+          y: parseFloat(wrap.style.top)
+        };
+        saveLayout();
+      });
+
+      // The browser takes over, for example because a swipe scrolls the page.
+      wrap.addEventListener("pointercancel", () => {
+        dragging = false;
+        wrap.classList.remove("dragging");
+      });
+
+      wrap.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault(); // Space would scroll the page
+        setFlipped(wrap, !wrap.classList.contains("flipped"));
       });
     }
+
+    window.addEventListener("resize", () => {
+      document.querySelectorAll(".card-wrap").forEach(placeCard);
+    });
 
     btnFreeform.addEventListener("click", () => {
       isGrid = false;
@@ -568,7 +664,7 @@
     btnFlipAll.addEventListener("click", () => {
       allFlipped = !allFlipped;
       document.querySelectorAll(".card-wrap").forEach((el) => {
-        el.classList.toggle("flipped", allFlipped);
+        setFlipped(el, allFlipped);
       });
       btnFlipAll.textContent = allFlipped ? "Show Photos" : "Flip All Cards";
     });
@@ -576,6 +672,8 @@
     btnReset.addEventListener("click", () => {
       allFlipped = false;
       btnFlipAll.textContent = "Flip All Cards";
+      layout = {};
+      saveLayout();
       renderBoard();
       const activePill = filterRow.querySelector(".pill.active");
       if (activePill) applyFilter(activePill.dataset.filter);
@@ -585,6 +683,7 @@
       document.querySelectorAll(".card-wrap").forEach((el) => {
         const match = filter === "all" || el.dataset.id === filter;
         el.classList.toggle("hidden-card", !match);
+        el.inert = !match; // the Tab key skips faded cards too
       });
     }
 
